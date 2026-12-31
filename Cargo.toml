@@ -1,0 +1,23 @@
+[package]
+name = "solofury-verify"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.75"
+description = "Connects to a mining pool the way a miner does and shows who a block would pay, before it is found."
+license = "MIT"
+repository = "https://github.com/solofurypool-code/solofury-verify"
+keywords = ["bitcoin", "mining", "stratum", "coinbase"]
+categories = ["command-line-utilities"]
+
+# Two libraries, on purpose: the less code there is, the easier it is to read before you trust it.
+[dependencies]
+serde_json = "1"
+sha2 = "0.10"
+
+[profile.release]
+strip = true
+lto = true
+panic = "abort"
+codegen-units = 1
+
+[workspace]

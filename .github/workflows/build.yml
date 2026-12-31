@@ -1,0 +1,72 @@
+# Tests on every change. On a version tag, builds the programs from this very code, on GitHub's machines, and publishes them
+# with their checksums and a signed record of where they come from (check it with: gh attestation verify FILE --repo ...).
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: rustup toolchain install 1.97.0 --profile minimal --component clippy,rustfmt && rustup default 1.97.0
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: test "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" = "$GITHUB_REF_NAME"
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    strategy:
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, file: solofury-verify-linux-x86_64 }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, file: solofury-verify-linux-arm64 }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, file: solofury-verify-windows-x86_64.exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, file: solofury-verify-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, file: solofury-verify-macos-x86_64 }
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    defaults:
+      run: { shell: bash }
+    env:
+      RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { persist-credentials: false }
+      - run: rustup toolchain install 1.97.0 --profile minimal --target ${{ matrix.target }} && rustup default 1.97.0
+      - run: cargo build --release --locked --target ${{ matrix.target }}
+      - run: cp target/${{ matrix.target }}/release/solofury-verify${{ matrix.os == 'windows-latest' && '.exe' || '' }} ${{ matrix.file }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with: { subject-path: "${{ matrix.file }}" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with: { name: "${{ matrix.file }}", path: "${{ matrix.file }}" }
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with: { path: files, merge-multiple: true }
+      - run: cd files && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "solofury-verify $GITHUB_REF_NAME" --notes "Built by GitHub from this tag. Checksums are in SHA256SUMS."
+        env: { GH_TOKEN: "${{ github.token }}" }
